@@ -1,0 +1,1454 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PianoTune AR · 피아노 조율 잡음 위치 탐지기</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      font-family: 'Inter', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #090d16;
+      color: #e2e8f0;
+      margin: 0;
+      overflow-x: hidden;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+    input[type="range"] {
+      accent-color: #22d3ee;
+    }
+    .glass-panel {
+      background: rgba(15, 23, 42, 0.85);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <!-- Top Header -->
+  <header class="border-b border-slate-800/80 bg-slate-950/90 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 sticky top-0 z-30">
+    <div class="flex items-center gap-2.5">
+      <div class="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300 font-bold text-sm">
+        AR
+      </div>
+      <div>
+        <h1 class="text-sm sm:text-base font-bold text-slate-100 leading-tight">PianoTune AR</h1>
+        <p class="text-[11px] text-slate-400 leading-tight">피아노 조율 잡음 · 공진 위치 탐지기</p>
+      </div>
+    </div>
+
+    <!-- Mode & Piano Type Controls -->
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800" role="group" aria-label="입력 모드 선택">
+        <button id="btnModeSim" type="button" class="px-2.5 py-1.5 text-xs font-medium rounded-md transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+          시뮬레이션
+        </button>
+        <button id="btnModeLive" type="button" class="px-2.5 py-1.5 text-xs font-medium rounded-md transition text-slate-400 hover:text-slate-200 border border-transparent">
+          실시간 카메라/마이크
+        </button>
+      </div>
+
+      <select id="selectPianoType" aria-label="피아노 형태" class="bg-slate-900 border border-slate-800 text-slate-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+        <option value="grand">그랜드 피아노</option>
+        <option value="upright">업라이트 피아노</option>
+      </select>
+
+      <select id="selectScanLayer" aria-label="스캔 범위" class="bg-slate-900 border border-slate-800 text-cyan-300 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+        <option value="full">전체 스캔 (외형↔내부)</option>
+        <option value="exterior">외형 스캔 (패널/보면대/페달)</option>
+        <option value="interior">내부 스캔 (현/핀/액션)</option>
+      </select>
+
+      <button id="btnToggleCalibrate" type="button" class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300 transition">
+        영역 보정: <span id="calibrateStatusText">끄기</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 sm:p-4 max-w-[1600px] w-full mx-auto">
+    <!-- Left / Main: Camera + AR Overlay Viewport -->
+    <section class="lg:col-span-8 flex flex-col gap-3">
+      <!-- Viewport Container -->
+      <div id="viewportContainer" class="relative w-full aspect-[16/10] sm:aspect-[16/9] rounded-xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl select-none">
+        <!-- Live Camera Video (hidden in simulation mode) -->
+        <video id="cameraVideo" autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover hidden"></video>
+
+        <!-- Simulated Piano Harp Canvas (shown in simulation mode) -->
+        <canvas id="simPianoCanvas" class="absolute inset-0 w-full h-full"></canvas>
+
+        <!-- AR Overlay Canvas (Grid, Calibration Handles, Acoustic Markers, Scan Beam) -->
+        <canvas id="arOverlayCanvas" class="absolute inset-0 w-full h-full cursor-crosshair"></canvas>
+
+        <!-- Top-Left Live HUD -->
+        <div class="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-2 pointer-events-none">
+          <div class="glass-panel rounded-lg px-2.5 py-1.5 flex items-center gap-2">
+            <span id="statusDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span id="statusText" class="text-xs font-medium text-slate-200">시뮬레이션 대기 중</span>
+          </div>
+          <div id="noteHud" class="glass-panel rounded-lg px-2.5 py-1.5 flex items-center gap-2 tabular-nums">
+            <span class="text-[11px] text-slate-400">감지 음정</span>
+            <span id="hudNote" class="text-xs font-bold text-cyan-300">--</span>
+            <span id="hudFreq" class="text-[11px] text-slate-400">0.0 Hz</span>
+          </div>
+        </div>
+
+        <!-- Top-Right Anomaly Meter HUD -->
+        <div class="absolute top-2.5 right-2.5 glass-panel rounded-lg px-3 py-1.5 flex items-center gap-2.5 pointer-events-none">
+          <div>
+            <div class="text-[10px] text-slate-400 leading-none mb-1">잡음 이상도</div>
+            <div class="w-24 sm:w-28 h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div id="anomalyMeterBar" class="h-full bg-emerald-400 transition-all duration-100" style="width: 4%"></div>
+            </div>
+          </div>
+          <span id="anomalyMeterVal" class="text-xs font-bold tabular-nums text-emerald-400 w-9 text-right">4%</span>
+        </div>
+
+        <!-- Bottom Calibration Helper Banner (shown when calibrating) -->
+        <div id="calibrateBanner" class="hidden absolute bottom-12 left-1/2 -translate-x-1/2 glass-panel rounded-full px-4 py-1.5 text-xs text-cyan-200 border-cyan-500/40 pointer-events-none whitespace-nowrap">
+          모서리 핸들을 드래그해 카메라 속 피아노 외형·내부(A0~C8) 영역에 맞추세요
+        </div>
+
+        <!-- Bottom Camera Controls Bar -->
+        <div class="absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <button id="btnStartLive" type="button" class="hidden px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition shadow-lg">
+              카메라 · 마이크 시작
+            </button>
+            <button id="btnFreeze" type="button" class="glass-panel hover:bg-slate-800/90 text-slate-200 px-2.5 py-1.5 rounded-lg text-xs font-medium transition">
+              화면 일시정지
+            </button>
+            <button id="btnClearMarkers" type="button" class="glass-panel hover:bg-slate-800/90 text-slate-300 px-2.5 py-1.5 rounded-lg text-xs font-medium transition">
+              마커 초기화
+            </button>
+          </div>
+
+          <div class="glass-panel rounded-lg px-2.5 py-1 flex items-center gap-2">
+            <label for="sliderSensitivity" class="text-[11px] text-slate-300 whitespace-nowrap">탐지 민감도</label>
+            <input id="sliderSensitivity" type="range" min="20" max="90" value="58" class="w-20 sm:w-28 h-1.5 cursor-pointer" />
+            <span id="sensitivityVal" class="text-[11px] font-semibold text-cyan-300 tabular-nums w-7 text-right">58%</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Simulation Test Bench (Visible in Simulation Mode) -->
+      <div id="simControlsPanel" class="glass-panel rounded-xl p-3 sm:p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <div>
+            <h2 class="text-xs sm:text-sm font-semibold text-slate-100">가상 피아노 타건 · 잡음 테스트</h2>
+            <p class="text-[11px] text-slate-400">버튼을 누르면 실제 Web Audio 음원이 재생되며, 실시간 FFT 분석기가 잡음 위치를 카메라 화면에 표시합니다.</p>
+          </div>
+          <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+            <input id="chkSimAudio" type="checkbox" checked class="rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-0" />
+            소리 출력 켜기
+          </label>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+          <button type="button" data-sim="normal_c4" class="sim-btn px-2.5 py-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left transition">
+            <div class="text-xs font-semibold text-emerald-300">C4 정상음</div>
+            <div class="text-[10px] text-slate-400">깨끗한 배음 (261.6Hz)</div>
+          </button>
+          <button type="button" data-sim="buzz_f3" class="sim-btn px-2.5 py-2 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-left transition">
+            <div class="text-xs font-semibold text-rose-300">F#3 댐퍼 버징</div>
+            <div class="text-[10px] text-rose-200/70">고주파 떨림 잡음</div>
+          </button>
+          <button type="button" data-sim="falsebeat_a4" class="sim-btn px-2.5 py-2 rounded-lg bg-amber-950/50 hover:bg-amber-900/60 border border-amber-500/40 text-left transition">
+            <div class="text-xs font-semibold text-amber-300">A4 현 부정음</div>
+            <div class="text-[10px] text-amber-200/70">비조화 배음 맥놀이</div>
+          </button>
+          <button type="button" data-sim="bridge_d5" class="sim-btn px-2.5 py-2 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-left transition">
+            <div class="text-xs font-semibold text-rose-300">D#5 브리지 공진</div>
+            <div class="text-[10px] text-rose-200/70">금속성 핀 잡음</div>
+          </button>
+          <button type="button" data-sim="action_a1" class="sim-btn px-2.5 py-2 rounded-lg bg-amber-950/50 hover:bg-amber-900/60 border border-amber-500/40 text-left transition">
+            <div class="text-xs font-semibold text-amber-300">A1 액션 클릭음</div>
+            <div class="text-[10px] text-amber-200/70">저음부 타건 충격음</div>
+          </button>
+          <button type="button" data-sim="ext_panel_g2" class="sim-btn px-2.5 py-2 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-left transition">
+            <div class="text-xs font-semibold text-rose-300">G2 외형 패널 공진</div>
+            <div class="text-[10px] text-rose-200/70">상판·보면대·지붕 떨림</div>
+          </button>
+          <button type="button" data-sim="ext_pedal_c2" class="sim-btn px-2.5 py-2 rounded-lg bg-amber-950/50 hover:bg-amber-900/60 border border-amber-500/40 text-left transition">
+            <div class="text-xs font-semibold text-amber-300">C2 외형 페달/리라</div>
+            <div class="text-[10px] text-amber-200/70">하부 페달·연결봉 잡음</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Real-Time Spectrum & Anomaly Profile -->
+      <div class="glass-panel rounded-xl p-3 sm:p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-xs sm:text-sm font-semibold text-slate-100">실시간 음향 스펙트럼 · 잡음 분리</h2>
+            <span id="noiseTypeBadge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+              대기 중
+            </span>
+          </div>
+          <div class="flex items-center gap-3 text-[11px] text-slate-400">
+            <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-cyan-400"></span>기본 배음</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-rose-500"></span>이상 잡음 대역</span>
+          </div>
+        </div>
+        <div class="relative h-32 sm:h-36 w-full rounded-lg bg-slate-950/80 border border-slate-800/80 overflow-hidden">
+          <canvas id="spectrumCanvas" class="w-full h-full block"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Acoustic Diagnostics & Noise Location Log -->
+    <aside class="lg:col-span-4 flex flex-col gap-3">
+      <!-- Current Diagnosis Card -->
+      <div class="glass-panel rounded-xl p-3.5 sm:p-4">
+        <h2 class="text-xs sm:text-sm font-semibold text-slate-100 mb-2.5">음향 진단 요약</h2>
+        <div class="grid grid-cols-2 gap-2 text-xs mb-3">
+          <div class="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5">
+            <div class="text-[11px] text-slate-400">추정 위치 (건반/현)</div>
+            <div id="diagZone" class="text-sm font-bold text-slate-100 mt-0.5 tabular-nums">--</div>
+          </div>
+          <div class="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5">
+            <div class="text-[11px] text-slate-400">스펙트럼 평탄도</div>
+            <div id="diagFlatness" class="text-sm font-bold text-cyan-300 mt-0.5 tabular-nums">0.00</div>
+          </div>
+          <div class="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5">
+            <div class="text-[11px] text-slate-400">비조화 잡음 비율</div>
+            <div id="diagInharm" class="text-sm font-bold text-amber-300 mt-0.5 tabular-nums">0%</div>
+          </div>
+          <div class="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5">
+            <div class="text-[11px] text-slate-400">타건 충격 (임펄스)</div>
+            <div id="diagTransient" class="text-sm font-bold text-slate-200 mt-0.5 tabular-nums">낮음</div>
+          </div>
+        </div>
+        <div id="diagRecommendation" class="rounded-lg bg-slate-900/70 border border-slate-800 p-2.5 text-xs text-slate-300 leading-relaxed">
+          조율 중인 현을 타건하거나 시뮬레이션 버튼을 눌러 잡음 유무와 위치를 확인하세요.
+        </div>
+      </div>
+
+      <!-- Detected Noise Location Log -->
+      <div class="glass-panel rounded-xl p-3.5 sm:p-4 flex-1 flex flex-col min-h-[260px]">
+        <div class="flex items-center justify-between gap-2 mb-2.5">
+          <div class="flex items-center gap-2">
+            <h2 class="text-xs sm:text-sm font-semibold text-slate-100">감지된 잡음 위치 기록</h2>
+            <span id="logCountBadge" class="px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-semibold tabular-nums">0</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="btnExportLog" type="button" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 transition">
+              리포트 복사
+            </button>
+            <button id="btnClearLog" type="button" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-400 hover:text-rose-300 transition">
+              비우기
+            </button>
+          </div>
+        </div>
+
+        <div id="noiseLogList" class="flex-1 overflow-y-auto space-y-2 pr-1 max-h-[340px]">
+          <div id="emptyLogState" class="h-full min-h-[180px] flex flex-col items-center justify-center text-center text-slate-500 text-xs px-4">
+            <p class="font-medium text-slate-400 mb-1">아직 감지된 잡음이 없습니다</p>
+            <p>일반 현의 배음과 다른 비조화 공진·버징·임펄스 잡음이 포착되면 이곳과 카메라 화면에 위치가 표시됩니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Field Usage Guide -->
+      <div class="glass-panel rounded-xl p-3 text-[11px] text-slate-400 leading-relaxed">
+        <span class="font-semibold text-slate-200">현장 사용 팁:</span>
+        <span>업라이트·그랜드 모두 <strong class="text-cyan-300 font-medium">외형 스캔</strong>(패널·지붕·보면대·페달)부터 <strong class="text-cyan-300 font-medium">내부 스캔</strong>(튜닝핀·댐퍼·현·브리지)까지 전환하며 비출 수 있습니다. 전체 스캔 모드에서는 외장 공진과 내부 현 잡음을 동시에 추적합니다.</span>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-4 right-4 z-50 hidden px-3.5 py-2 rounded-lg bg-slate-800 border border-cyan-500/40 text-xs text-slate-100 shadow-xl transition-opacity"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // --- Constants & Note Tables ---
+      const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+      const A0_MIDI = 21; // A0 (27.5 Hz)
+      const C8_MIDI = 108; // C8 (4186.01 Hz)
+
+      function midiToFreq(midi) {
+        return 440 * Math.pow(2, (midi - 69) / 12);
+      }
+
+      function freqToMidi(freq) {
+        if (freq <= 0) return 60;
+        return 69 + 12 * Math.log2(freq / 440);
+      }
+
+      function midiToName(midi) {
+        const rounded = Math.round(midi);
+        const name = NOTE_NAMES[((rounded % 12) + 12) % 12];
+        const octave = Math.floor(rounded / 12) - 1;
+        return name + octave;
+      }
+
+      function midiToNormalizedX(midi) {
+        const clamped = Math.max(A0_MIDI, Math.min(C8_MIDI, midi));
+        return (clamped - A0_MIDI) / (C8_MIDI - A0_MIDI);
+      }
+
+      function getZoneLabel(midi) {
+        if (midi < 48) return '저음부 (Bass · 동선)';
+        if (midi < 72) return '중음부 (Tenor · 3현)';
+        return '고음부 (Treble · 3현)';
+      }
+
+      // --- State ---
+      const state = {
+        mode: 'sim', // 'sim' | 'live'
+        pianoType: 'grand', // 'grand' | 'upright'
+        scanLayer: 'full', // 'full' | 'exterior' | 'interior'
+        isCalibrating: false,
+        isFrozen: false,
+        sensitivity: 58, // 20..90
+        liveActive: false,
+        simAudioEnabled: true,
+
+        // Calibration box in normalized [0..1] viewport coordinates
+        roi: { x: 0.06, y: 0.14, w: 0.88, h: 0.72 },
+        dragHandle: null,
+
+        // Active AR markers
+        markers: [],
+        highlightedMarkerId: null,
+        logs: [],
+        lastLogTime: 0,
+
+        // Real-time audio metrics
+        currentFreq: 0,
+        currentNote: '--',
+        currentMidi: 60,
+        anomalyScore: 0,
+        flatness: 0,
+        inharmRatio: 0,
+        transientLevel: 0,
+        noiseCategory: '대기 중',
+        prevRms: 0,
+        simLastYHint: null,
+
+        // Audio nodes
+        audioCtx: null,
+        analyser: null,
+        micStream: null,
+        camStream: null,
+        freqData: null,
+        timeData: null,
+        rafId: null
+      };
+
+      // --- DOM Elements ---
+      const els = {
+        btnModeSim: document.getElementById('btnModeSim'),
+        btnModeLive: document.getElementById('btnModeLive'),
+        selectPianoType: document.getElementById('selectPianoType'),
+        selectScanLayer: document.getElementById('selectScanLayer'),
+        btnToggleCalibrate: document.getElementById('btnToggleCalibrate'),
+        calibrateStatusText: document.getElementById('calibrateStatusText'),
+        calibrateBanner: document.getElementById('calibrateBanner'),
+
+        viewportContainer: document.getElementById('viewportContainer'),
+        cameraVideo: document.getElementById('cameraVideo'),
+        simPianoCanvas: document.getElementById('simPianoCanvas'),
+        arOverlayCanvas: document.getElementById('arOverlayCanvas'),
+        spectrumCanvas: document.getElementById('spectrumCanvas'),
+
+        statusDot: document.getElementById('statusDot'),
+        statusText: document.getElementById('statusText'),
+        hudNote: document.getElementById('hudNote'),
+        hudFreq: document.getElementById('hudFreq'),
+        anomalyMeterBar: document.getElementById('anomalyMeterBar'),
+        anomalyMeterVal: document.getElementById('anomalyMeterVal'),
+
+        btnStartLive: document.getElementById('btnStartLive'),
+        btnFreeze: document.getElementById('btnFreeze'),
+        btnClearMarkers: document.getElementById('btnClearMarkers'),
+        sliderSensitivity: document.getElementById('sliderSensitivity'),
+        sensitivityVal: document.getElementById('sensitivityVal'),
+
+        simControlsPanel: document.getElementById('simControlsPanel'),
+        chkSimAudio: document.getElementById('chkSimAudio'),
+
+        noiseTypeBadge: document.getElementById('noiseTypeBadge'),
+        diagZone: document.getElementById('diagZone'),
+        diagFlatness: document.getElementById('diagFlatness'),
+        diagInharm: document.getElementById('diagInharm'),
+        diagTransient: document.getElementById('diagTransient'),
+        diagRecommendation: document.getElementById('diagRecommendation'),
+
+        logCountBadge: document.getElementById('logCountBadge'),
+        noiseLogList: document.getElementById('noiseLogList'),
+        emptyLogState: document.getElementById('emptyLogState'),
+        btnExportLog: document.getElementById('btnExportLog'),
+        btnClearLog: document.getElementById('btnClearLog'),
+        toast: document.getElementById('toast')
+      };
+
+      // --- Toast Helper ---
+      let toastTimer = null;
+      function showToast(msg) {
+        els.toast.textContent = msg;
+        els.toast.classList.remove('hidden');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          els.toast.classList.add('hidden');
+        }, 2600);
+      }
+
+      // --- Web Audio Initialization ---
+      function ensureAudioContext() {
+        if (!state.audioCtx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          state.audioCtx = new AudioCtx();
+        }
+        if (state.audioCtx.state === 'suspended') {
+          state.audioCtx.resume();
+        }
+        if (!state.analyser) {
+          state.analyser = state.audioCtx.createAnalyser();
+          state.analyser.fftSize = 4096;
+          state.analyser.smoothingTimeConstant = 0.72;
+          state.freqData = new Uint8Array(state.analyser.frequencyBinCount);
+          state.timeData = new Float32Array(state.analyser.fftSize);
+        }
+      }
+
+      // --- Simulation Synthesizer ---
+      function triggerSimSound(preset) {
+        ensureAudioContext();
+        const ctx = state.audioCtx;
+        const now = ctx.currentTime;
+
+        const masterGain = ctx.createGain();
+        masterGain.gain.setValueAtTime(0.001, now);
+        masterGain.gain.exponentialRampToValueAtTime(0.55, now + 0.015);
+        masterGain.gain.exponentialRampToValueAtTime(0.001, now + 1.85);
+
+        masterGain.connect(state.analyser);
+        if (state.simAudioEnabled) {
+          masterGain.connect(ctx.destination);
+        }
+
+        const configs = {
+          normal_c4: { midi: 60, yNorm: 0.45, type: 'normal', layer: 'interior', label: 'C4 정상 배음' },
+          buzz_f3: { midi: 54, yNorm: 0.25, type: 'buzz', layer: 'interior', label: 'F#3 내부 댐퍼 버징' },
+          falsebeat_a4: { midi: 69, yNorm: 0.52, type: 'falsebeat', layer: 'interior', label: 'A4 내부 현 부정음' },
+          bridge_d5: { midi: 75, yNorm: 0.76, type: 'bridge', layer: 'interior', label: 'D#5 내부 브리지 공진' },
+          action_a1: { midi: 33, yNorm: 0.82, type: 'impulse', layer: 'interior', label: 'A1 내부 액션 클릭' },
+          ext_panel_g2: { midi: 43, yNorm: 0.16, type: 'ext_rattle', layer: 'exterior', label: 'G2 외형 패널/보면대 공진' },
+          ext_pedal_c2: { midi: 36, yNorm: 0.90, type: 'ext_squeak', layer: 'exterior', label: 'C2 외형 페달/하부 마찰음' }
+        };
+
+        const cfg = configs[preset] || configs.normal_c4;
+        const f0 = midiToFreq(cfg.midi);
+
+        const harmonics = [1, 2, 3, 4];
+        harmonics.forEach((h, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f0 * h, now);
+          g.gain.setValueAtTime(0.45 / (idx + 1), now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 1.7 / (idx * 0.4 + 1));
+          osc.connect(g);
+          g.connect(masterGain);
+          osc.start(now);
+          osc.stop(now + 1.8);
+        });
+
+        if (cfg.type === 'buzz') {
+          const bufSize = ctx.sampleRate * 1.4;
+          const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * (0.6 + 0.4 * Math.sin(i * 0.04));
+          }
+          const noise = ctx.createBufferSource();
+          noise.buffer = buf;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(2400, now);
+          bp.Q.setValueAtTime(2.5, now);
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.38, now);
+          ng.gain.exponentialRampToValueAtTime(0.01, now + 1.3);
+          noise.connect(bp);
+          bp.connect(ng);
+          ng.connect(masterGain);
+          noise.start(now);
+        } else if (cfg.type === 'falsebeat') {
+          const osc1 = ctx.createOscillator();
+          const osc2 = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc1.type = 'sine';
+          osc2.type = 'sine';
+          osc1.frequency.setValueAtTime(f0 * 2.43, now);
+          osc2.frequency.setValueAtTime(f0 * 2.43 + 7.5, now);
+          g.gain.setValueAtTime(0.34, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+          osc1.connect(g);
+          osc2.connect(g);
+          g.connect(masterGain);
+          osc1.start(now);
+          osc2.start(now);
+          osc1.stop(now + 1.6);
+          osc2.stop(now + 1.6);
+        } else if (cfg.type === 'bridge') {
+          [3280, 4120, 4890].forEach((hz) => {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(hz, now);
+            g.gain.setValueAtTime(0.16, now);
+            g.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+            osc.connect(g);
+            g.connect(masterGain);
+            osc.start(now);
+            osc.stop(now + 1.3);
+          });
+        } else if (cfg.type === 'ext_rattle') {
+          // Exterior cabinet/panel/lid buzz: mid-low rattle + sympathetic buzz
+          const bufSize = ctx.sampleRate * 1.4;
+          const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * (0.5 + 0.5 * Math.sin(i * 0.018));
+          }
+          const noise = ctx.createBufferSource();
+          noise.buffer = buf;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(1150, now);
+          bp.Q.setValueAtTime(1.8, now);
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.45, now);
+          ng.gain.exponentialRampToValueAtTime(0.01, now + 1.35);
+          noise.connect(bp);
+          bp.connect(ng);
+          ng.connect(masterGain);
+          noise.start(now);
+        } else if (cfg.type === 'ext_squeak') {
+          // Pedal/lyre friction squeak + thump
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(1680, now);
+          osc.frequency.linearRampToValueAtTime(2150, now + 0.35);
+          osc.frequency.linearRampToValueAtTime(1520, now + 0.75);
+          g.gain.setValueAtTime(0.24, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+          osc.connect(g);
+          g.connect(masterGain);
+          osc.start(now);
+          osc.stop(now + 0.95);
+        } else if (cfg.type === 'impulse') {
+          const bufSize = Math.floor(ctx.sampleRate * 0.25);
+          const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.025));
+          }
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          const hp = ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.setValueAtTime(1400, now);
+          const ig = ctx.createGain();
+          ig.gain.setValueAtTime(0.75, now);
+          src.connect(hp);
+          hp.connect(ig);
+          ig.connect(masterGain);
+          src.start(now);
+        }
+
+        state.simLastYHint = cfg.yNorm;
+        state.simLastLayer = cfg.layer;
+        els.statusText.textContent = `시뮬레이션 분석 중: ${cfg.label}`;
+      }
+
+      // --- Live Camera & Microphone ---
+      async function startLiveDevices() {
+        try {
+          ensureAudioContext();
+          if (state.camStream) {
+            state.camStream.getTracks().forEach((t) => t.stop());
+          }
+          if (state.micStream) {
+            state.micStream.getTracks().forEach((t) => t.stop());
+          }
+
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false
+            }
+          });
+
+          state.camStream = stream;
+          els.cameraVideo.srcObject = stream;
+          els.cameraVideo.classList.remove('hidden');
+
+          const audioSource = state.audioCtx.createMediaStreamSource(stream);
+          audioSource.connect(state.analyser);
+
+          state.liveActive = true;
+          els.btnStartLive.classList.add('hidden');
+          els.statusDot.className = 'w-2 h-2 rounded-full bg-cyan-400 animate-pulse';
+          els.statusText.textContent = '실시간 카메라 · 음향 감시 중';
+          showToast('카메라와 마이크가 연결되었습니다. 조율할 현을 타건하세요.');
+        } catch (err) {
+          state.liveActive = false;
+          els.statusDot.className = 'w-2 h-2 rounded-full bg-rose-500';
+          els.statusText.textContent = '카메라/마이크 권한 필요';
+          showToast('카메라 또는 마이크 접근이 거부되었습니다. 권한을 허용하거나 시뮬레이션 모드를 사용하세요.');
+        }
+      }
+
+      function stopLiveDevices() {
+        if (state.camStream) {
+          state.camStream.getTracks().forEach((t) => t.stop());
+          state.camStream = null;
+        }
+        els.cameraVideo.srcObject = null;
+        els.cameraVideo.classList.add('hidden');
+        state.liveActive = false;
+      }
+
+      // --- Real-Time Acoustic Analysis ---
+      function analyzeAudio() {
+        if (!state.analyser || state.isFrozen) return;
+
+        state.analyser.getByteFrequencyData(state.freqData);
+        state.analyser.getFloatTimeDomainData(state.timeData);
+
+        const sampleRate = state.audioCtx.sampleRate;
+        const binCount = state.freqData.length;
+        const binHz = sampleRate / state.analyser.fftSize;
+
+        let sumSq = 0;
+        for (let i = 0; i < state.timeData.length; i++) {
+          sumSq += state.timeData[i] * state.timeData[i];
+        }
+        const rms = Math.sqrt(sumSq / state.timeData.length);
+        const rmsDelta = Math.max(0, rms - state.prevRms);
+        state.prevRms = rms * 0.85 + state.prevRms * 0.15;
+
+        if (rms < 0.008) {
+          state.anomalyScore = Math.max(0, state.anomalyScore * 0.85);
+          return;
+        }
+
+        const minBin = Math.max(1, Math.floor(27 / binHz));
+        const maxBin = Math.min(binCount - 1, Math.ceil(4200 / binHz));
+        let peakBin = minBin;
+        let peakVal = 0;
+
+        for (let i = minBin; i <= maxBin; i++) {
+          if (state.freqData[i] > peakVal) {
+            peakVal = state.freqData[i];
+            peakBin = i;
+          }
+        }
+
+        const halfBin = Math.round(peakBin / 2);
+        if (halfBin >= minBin && state.freqData[halfBin] > peakVal * 0.68) {
+          peakBin = halfBin;
+          peakVal = state.freqData[halfBin];
+        }
+
+        const fundamentalHz = peakBin * binHz;
+        const midi = freqToMidi(fundamentalHz);
+        state.currentFreq = fundamentalHz;
+        state.currentMidi = midi;
+        state.currentNote = midiToName(midi);
+
+        const flatStart = Math.max(1, Math.floor(300 / binHz));
+        const flatEnd = Math.min(binCount - 1, Math.floor(6500 / binHz));
+        let logSum = 0;
+        let linSum = 0;
+        let count = 0;
+
+        for (let i = flatStart; i <= flatEnd; i++) {
+          const v = Math.max(1, state.freqData[i]) / 255;
+          logSum += Math.log(v);
+          linSum += v;
+          count++;
+        }
+        const geomMean = Math.exp(logSum / Math.max(1, count));
+        const arithMean = linSum / Math.max(1, count);
+        const flatness = arithMean > 0 ? Math.min(1, geomMean / arithMean) : 0;
+        state.flatness = flatness;
+
+        let harmonicEnergy = 0;
+        let totalEnergy = 0;
+        const analysisEnd = Math.min(binCount - 1, Math.floor(7000 / binHz));
+
+        for (let i = minBin; i <= analysisEnd; i++) {
+          const val = state.freqData[i];
+          totalEnergy += val;
+
+          const ratio = (i * binHz) / Math.max(20, fundamentalHz);
+          const nearestH = Math.round(ratio);
+          if (nearestH >= 1 && nearestH <= 8 && Math.abs(ratio - nearestH) < 0.08) {
+            harmonicEnergy += val;
+          }
+        }
+
+        const inharmRatio = totalEnergy > 0 ? Math.max(0, 1 - harmonicEnergy / totalEnergy) : 0;
+        state.inharmRatio = inharmRatio;
+        state.transientLevel = Math.min(1, rmsDelta * 12);
+
+        const rawScore = (flatness * 48 + inharmRatio * 52 + state.transientLevel * 28);
+        const sensFactor = state.sensitivity / 55;
+        const score = Math.min(100, Math.round(rawScore * sensFactor));
+        state.anomalyScore = score;
+
+        let category = '정상 배음';
+        let recommendation = '현의 배음이 안정적입니다. 특이 잡음이 감지되지 않았습니다.';
+        let severity = 'normal';
+
+        const triggerThreshold = 100 - state.sensitivity + 18;
+
+        if (score >= triggerThreshold) {
+          const activeLayer = (state.mode === 'sim' && state.simLastLayer) ? state.simLastLayer : state.scanLayer;
+          if (activeLayer === 'exterior') {
+            if (state.transientLevel > 0.38 || midi < 40) {
+              category = '외형 페달/하부 잡음';
+              recommendation = state.pianoType === 'upright'
+                ? '업라이트 하판·페달 로드·트랩워크 연결부의 유격이나 마찰음을 점검하세요.'
+                : '그랜드 페달 리라(Lyre)·페달 봉·하부 림의 흔들림이나 삐걱임을 점검하세요.';
+              severity = 'warn';
+            } else {
+              category = '외형 패널/지붕 공진';
+              recommendation = state.pianoType === 'upright'
+                ? '업라이트 상판·전면 패널·보면대·경첩 틈새의 공진 떨림을 점검하세요.'
+                : '그랜드 지붕(Lid)·지지대(Prop)·보면대·치크 블록의 접촉 공진을 점검하세요.';
+              severity = 'critical';
+            }
+          } else if (state.transientLevel > 0.42) {
+            category = '액션/해머 충격음';
+            recommendation = '해머 플랜지, 잭(Jack) 또는 너클 마찰로 인한 타건 충격음 가능성이 높습니다.';
+            severity = 'warn';
+          } else if (flatness > 0.34) {
+            category = '버징 · 공진 잡음';
+            recommendation = state.scanLayer === 'full'
+              ? '내부 댐퍼 펠트·이물질 또는 외장 패널/보면대 공진 여부를 함께 확인하세요.'
+              : '댐퍼 펠트 밀착 불량, 이물질 접촉 또는 느슨한 부품의 공진이 의심됩니다.';
+            severity = 'critical';
+          } else {
+            category = '현 부정음 (False Beat)';
+            recommendation = '단일 현 내부의 비조화 배음 또는 브리지 핀/아그라프 접촉 불량을 점검하세요.';
+            severity = 'warn';
+          }
+
+          const nowMs = Date.now();
+          if (nowMs - state.lastLogTime > 1200) {
+            state.lastLogTime = nowMs;
+            const xNorm = midiToNormalizedX(midi);
+            const yNorm = state.mode === 'sim' && state.simLastYHint
+              ? state.simLastYHint
+              : (activeLayer === 'exterior'
+                  ? (category.includes('페달') ? 0.88 : 0.18)
+                  : (category === '버징 · 공진 잡음' ? 0.28 : category === '액션/해머 충격음' ? 0.78 : 0.52));
+
+            addMarkerAndLog({
+              note: state.currentNote,
+              freq: fundamentalHz,
+              xNorm,
+              yNorm,
+              score,
+              layerLabel: activeLayer === 'exterior' ? '외형' : activeLayer === 'interior' ? '내부' : '전체',
+              category,
+              severity,
+              recommendation
+            });
+          }
+        }
+
+        state.noiseCategory = category;
+        updateDiagnosticsUI(category, severity, recommendation);
+      }
+
+      function addMarkerAndLog(item) {
+        const id = 'm_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+        const marker = {
+          id,
+          ...item,
+          createdAt: Date.now()
+        };
+        state.markers.unshift(marker);
+        if (state.markers.length > 8) state.markers.pop();
+
+        state.logs.unshift(marker);
+        if (state.logs.length > 30) state.logs.pop();
+        state.highlightedMarkerId = id;
+        renderLogList();
+      }
+
+      function updateDiagnosticsUI(category, severity, recommendation) {
+        els.hudNote.textContent = state.currentNote;
+        els.hudFreq.textContent = state.currentFreq.toFixed(1) + ' Hz';
+        els.anomalyMeterBar.style.width = state.anomalyScore + '%';
+        els.anomalyMeterVal.textContent = state.anomalyScore + '%';
+
+        if (severity === 'critical') {
+          els.anomalyMeterBar.className = 'h-full bg-rose-500 transition-all duration-100';
+          els.anomalyMeterVal.className = 'text-xs font-bold tabular-nums text-rose-400 w-9 text-right';
+          els.noiseTypeBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40';
+        } else if (severity === 'warn') {
+          els.anomalyMeterBar.className = 'h-full bg-amber-400 transition-all duration-100';
+          els.anomalyMeterVal.className = 'text-xs font-bold tabular-nums text-amber-300 w-9 text-right';
+          els.noiseTypeBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40';
+        } else {
+          els.anomalyMeterBar.className = 'h-full bg-emerald-400 transition-all duration-100';
+          els.anomalyMeterVal.className = 'text-xs font-bold tabular-nums text-emerald-400 w-9 text-right';
+          els.noiseTypeBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+        }
+
+        els.noiseTypeBadge.textContent = category;
+        els.diagZone.textContent = `${state.currentNote} · ${getZoneLabel(state.currentMidi).split(' ')[0]}`;
+        els.diagFlatness.textContent = state.flatness.toFixed(2);
+        els.diagInharm.textContent = Math.round(state.inharmRatio * 100) + '%';
+        els.diagTransient.textContent = state.transientLevel > 0.4 ? '높음' : state.transientLevel > 0.2 ? '보통' : '낮음';
+        els.diagRecommendation.textContent = recommendation;
+      }
+
+      // --- Render Log List ---
+      function renderLogList() {
+        els.logCountBadge.textContent = String(state.logs.length);
+        if (state.logs.length === 0) {
+          els.noiseLogList.innerHTML = '';
+          els.noiseLogList.appendChild(els.emptyLogState);
+          els.emptyLogState.classList.remove('hidden');
+          return;
+        }
+
+        els.emptyLogState.classList.add('hidden');
+        els.noiseLogList.innerHTML = state.logs.map((log) => {
+          const isSelected = log.id === state.highlightedMarkerId;
+          const badgeColor = log.severity === 'critical'
+            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+            : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+          const timeStr = new Date(log.createdAt).toLocaleTimeString('ko-KR', { hour12: false });
+
+          return `
+            <button type="button" data-log-id="${log.id}" class="log-item w-full text-left rounded-lg p-2.5 border transition ${isSelected ? 'bg-slate-800/95 border-cyan-500/60' : 'bg-slate-900/80 border-slate-800 hover:border-slate-700'}">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-xs font-bold text-slate-100 tabular-nums">${log.note}</span>
+                  <span class="text-[10px] text-slate-400 tabular-nums">${log.freq.toFixed(1)}Hz</span>
+                </div>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold border ${badgeColor}">${log.category}</span>
+              </div>
+              <div class="flex items-center justify-between text-[11px] text-slate-400">
+                <span>[${log.layerLabel || '전체'}] 이상도 ${log.score}% · ${getZoneLabel(freqToMidi(log.freq)).split(' ')[0]}</span>
+                <span class="tabular-nums">${timeStr}</span>
+              </div>
+            </button>
+          `;
+        }).join('');
+      }
+
+      // --- Draw Simulated Piano (Exterior <-> Interior for Upright & Grand) ---
+      function drawSimulatedPiano(ctx, w, h) {
+        ctx.clearRect(0, 0, w, h);
+
+        const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+        bgGrad.addColorStop(0, '#14110f');
+        bgGrad.addColorStop(0.55, '#221a13');
+        bgGrad.addColorStop(1, '#0e0c0a');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        const rx = state.roi.x * w;
+        const ry = state.roi.y * h;
+        const rw = state.roi.w * w;
+        const rh = state.roi.h * h;
+
+        const showInterior = state.scanLayer === 'interior' || state.scanLayer === 'full';
+        const showExterior = state.scanLayer === 'exterior' || state.scanLayer === 'full';
+
+        // 1. Interior Harp / Strings / Action
+        if (showInterior) {
+          ctx.save();
+          if (state.scanLayer === 'full') ctx.globalAlpha = 0.85;
+
+          ctx.strokeStyle = 'rgba(217, 160, 91, 0.06)';
+          ctx.lineWidth = 1;
+          for (let y = 0; y < h; y += 14) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y + (state.pianoType === 'grand' ? 16 : 0));
+            ctx.stroke();
+          }
+
+          // Pinblock bar
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(rx, ry, rw, rh * 0.12);
+
+          // 88 Strings
+          const totalKeys = 88;
+          for (let i = 0; i < totalKeys; i++) {
+            const t = i / (totalKeys - 1);
+            const xTop = rx + t * rw;
+            const xBot = state.pianoType === 'grand'
+              ? rx + t * rw + (t < 0.35 ? 36 : -14)
+              : rx + t * rw + (t < 0.35 ? 48 : -18);
+
+            const isBass = i < 28;
+            ctx.strokeStyle = isBass ? 'rgba(217, 119, 6, 0.6)' : 'rgba(203, 213, 225, 0.45)';
+            ctx.lineWidth = isBass ? 1.8 : 1.0;
+
+            ctx.beginPath();
+            ctx.moveTo(xTop, ry + rh * 0.08);
+            ctx.lineTo(xBot, ry + rh * 0.86);
+            ctx.stroke();
+
+            ctx.fillStyle = '#94a3b8';
+            ctx.beginPath();
+            ctx.arc(xTop, ry + rh * 0.06, 1.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Damper felt line
+          ctx.fillStyle = 'rgba(190, 18, 60, 0.5)';
+          ctx.fillRect(rx, ry + rh * 0.23, rw * 0.72, 8);
+
+          // Bridge curve
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.moveTo(rx + rw * 0.04, ry + rh * 0.74);
+          ctx.quadraticCurveTo(rx + rw * 0.5, ry + rh * 0.62, rx + rw * 0.96, ry + rh * 0.70);
+          ctx.stroke();
+
+          // Action / Hammer rail
+          ctx.fillStyle = 'rgba(241, 245, 249, 0.16)';
+          ctx.fillRect(rx, ry + rh * 0.80, rw, rh * 0.08);
+          ctx.restore();
+        }
+
+        // 2. Exterior Cabinet / Lid / Music Desk / Pedals
+        if (showExterior) {
+          ctx.save();
+          const isXray = state.scanLayer === 'full';
+          ctx.fillStyle = isXray ? 'rgba(15, 23, 42, 0.32)' : 'rgba(24, 20, 18, 0.94)';
+          ctx.strokeStyle = isXray ? 'rgba(56, 189, 248, 0.45)' : 'rgba(148, 163, 184, 0.45)';
+          ctx.lineWidth = 2;
+
+          if (state.pianoType === 'upright') {
+            // Upright cabinet outline
+            ctx.fillRect(rx, ry, rw, rh);
+            ctx.strokeRect(rx, ry, rw, rh);
+            // Upper front panel & music desk
+            ctx.strokeRect(rx + rw * 0.03, ry + rh * 0.06, rw * 0.94, rh * 0.38);
+            ctx.fillStyle = isXray ? 'rgba(56, 189, 248, 0.12)' : 'rgba(38, 32, 28, 0.95)';
+            ctx.fillRect(rx + rw * 0.25, ry + rh * 0.30, rw * 0.50, rh * 0.12);
+            ctx.strokeRect(rx + rw * 0.25, ry + rh * 0.30, rw * 0.50, rh * 0.12);
+            // Keyboard / Fallboard
+            ctx.fillStyle = isXray ? 'rgba(241, 245, 249, 0.16)' : 'rgba(226, 232, 240, 0.85)';
+            ctx.fillRect(rx + rw * 0.04, ry + rh * 0.48, rw * 0.92, rh * 0.10);
+            // Lower panel & 3 pedals
+            ctx.strokeRect(rx + rw * 0.06, ry + rh * 0.62, rw * 0.88, rh * 0.28);
+            for (let p = -1; p <= 1; p++) {
+              ctx.fillStyle = '#eab308';
+              ctx.fillRect(rx + rw * 0.5 + p * 24 - 6, ry + rh * 0.92, 12, rh * 0.06);
+            }
+          } else {
+            // Grand piano exterior: curved rim + propped lid + music desk + pedal lyre
+            ctx.beginPath();
+            ctx.moveTo(rx + rw * 0.04, ry + rh * 0.68);
+            ctx.lineTo(rx + rw * 0.04, ry + rh * 0.20);
+            ctx.quadraticCurveTo(rx + rw * 0.35, ry + rh * 0.02, rx + rw * 0.95, ry + rh * 0.22);
+            ctx.lineTo(rx + rw * 0.95, ry + rh * 0.68);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Lid prop stick
+            ctx.strokeStyle = '#eab308';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(rx + rw * 0.82, ry + rh * 0.48);
+            ctx.lineTo(rx + rw * 0.88, ry + rh * 0.18);
+            ctx.stroke();
+
+            // Music desk & Keyboard
+            ctx.strokeStyle = isXray ? 'rgba(56, 189, 248, 0.5)' : 'rgba(148, 163, 184, 0.5)';
+            ctx.lineWidth = 1.8;
+            ctx.strokeRect(rx + rw * 0.28, ry + rh * 0.42, rw * 0.44, rh * 0.12);
+            ctx.fillStyle = isXray ? 'rgba(241, 245, 249, 0.18)' : 'rgba(226, 232, 240, 0.85)';
+            ctx.fillRect(rx + rw * 0.06, ry + rh * 0.58, rw * 0.88, rh * 0.09);
+
+            // Pedal lyre & 3 pedals
+            ctx.strokeRect(rx + rw * 0.42, ry + rh * 0.68, rw * 0.16, rh * 0.26);
+            for (let p = -1; p <= 1; p++) {
+              ctx.fillStyle = '#eab308';
+              ctx.fillRect(rx + rw * 0.5 + p * 20 - 5, ry + rh * 0.90, 10, rh * 0.06);
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      // --- Draw AR Overlay ---
+      function drawAROverlay(ctx, w, h, timeMs) {
+        ctx.clearRect(0, 0, w, h);
+
+        const rx = state.roi.x * w;
+        const ry = state.roi.y * h;
+        const rw = state.roi.w * w;
+        const rh = state.roi.h * h;
+
+        ctx.save();
+        ctx.strokeStyle = state.isCalibrating ? 'rgba(34, 211, 238, 0.85)' : 'rgba(34, 211, 238, 0.28)';
+        ctx.lineWidth = state.isCalibrating ? 2 : 1;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(rx, ry, rw, rh);
+
+        const xBassEnd = rx + midiToNormalizedX(48) * rw;
+        const xTenorEnd = rx + midiToNormalizedX(72) * rw;
+
+        [xBassEnd, xTenorEnd].forEach((zx) => {
+          ctx.beginPath();
+          ctx.moveTo(zx, ry);
+          ctx.lineTo(zx, ry + rh);
+          ctx.stroke();
+        });
+        ctx.restore();
+
+        ctx.font = '600 11px "Noto Sans KR", Inter, sans-serif';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+        ctx.fillText('저음부 (A0~B2)', rx + 6, ry + 16);
+        ctx.fillText('중음부 (C3~B4)', xBassEnd + 6, ry + 16);
+        ctx.fillText('고음부 (C5~C8)', xTenorEnd + 6, ry + 16);
+
+        // Structural depth labels (Exterior <-> Interior)
+        const depthLabels = state.scanLayer === 'exterior'
+          ? (state.pianoType === 'upright'
+              ? ['외형 상판/경첩', '보면대/건반부', '하판/페달']
+              : ['지붕/지지대', '보면대/건반부', '페달 리라/하부'])
+          : state.scanLayer === 'interior'
+            ? ['튜닝핀/아그라프', '댐퍼/현', '브리지/액션']
+            : (state.pianoType === 'upright'
+                ? ['상판·튜닝핀', '보면대·댐퍼·현', '하판·페달·액션']
+                : ['지붕·튜닝핀', '보면대·현·브리지', '액션·페달 리라']);
+
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.72)';
+        ctx.font = '500 10px "Noto Sans KR", sans-serif';
+        ctx.fillText(depthLabels[0], rx + 6, ry + rh * 0.16);
+        ctx.fillText(depthLabels[1], rx + 6, ry + rh * 0.52);
+        ctx.fillText(depthLabels[2], rx + 6, ry + rh * 0.88);
+
+        if (state.isCalibrating) {
+          const handles = [
+            { x: rx, y: ry },
+            { x: rx + rw, y: ry },
+            { x: rx, y: ry + rh },
+            { x: rx + rw, y: ry + rh }
+          ];
+          handles.forEach((pt) => {
+            ctx.fillStyle = '#22d3ee';
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#090d16';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          });
+        }
+
+        const now = Date.now();
+        state.markers.forEach((m) => {
+          const ageSec = (now - m.createdAt) / 1000;
+          if (ageSec > 25 && m.id !== state.highlightedMarkerId) return;
+
+          const mx = rx + m.xNorm * rw;
+          const my = ry + m.yNorm * rh;
+          const isHighlight = m.id === state.highlightedMarkerId;
+          const baseColor = m.severity === 'critical' ? '#f43f5e' : '#f59e0b';
+
+          const pulse = (Math.sin(timeMs * 0.006) + 1) * 0.5;
+          const radius = (isHighlight ? 22 : 16) + pulse * 10;
+
+          ctx.save();
+          ctx.strokeStyle = baseColor;
+          ctx.globalAlpha = isHighlight ? 0.9 : 0.6;
+          ctx.lineWidth = isHighlight ? 2.5 : 1.5;
+          ctx.beginPath();
+          ctx.arc(mx, my, radius, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.globalAlpha = 0.95;
+          ctx.beginPath();
+          ctx.moveTo(mx - 12, my);
+          ctx.lineTo(mx - 4, my);
+          ctx.moveTo(mx + 4, my);
+          ctx.lineTo(mx + 12, my);
+          ctx.moveTo(mx, my - 12);
+          ctx.lineTo(mx, my - 4);
+          ctx.moveTo(mx, my + 4);
+          ctx.lineTo(mx, my + 12);
+          ctx.stroke();
+
+          ctx.fillStyle = baseColor;
+          ctx.beginPath();
+          ctx.arc(mx, my, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          const label = `${m.note} · ${m.category} (${m.score}%)`;
+          ctx.font = '600 11px "Noto Sans KR", Inter, sans-serif';
+          const textW = ctx.measureText(label).width;
+          const boxW = textW + 14;
+          const boxH = 22;
+          const bx = Math.min(w - boxW - 8, Math.max(8, mx - boxW / 2));
+          const by = Math.max(36, my - radius - 28);
+
+          ctx.fillStyle = 'rgba(9, 13, 22, 0.9)';
+          ctx.strokeStyle = baseColor;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, boxW, boxH, 6);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(label, bx + 7, by + 15);
+          ctx.restore();
+        });
+      }
+
+      // --- Draw Spectrum Canvas ---
+      function drawSpectrum() {
+        const canvas = els.spectrumCanvas;
+        const rect = canvas.getBoundingClientRect();
+        if (canvas.width !== Math.floor(rect.width) || canvas.height !== Math.floor(rect.height)) {
+          canvas.width = Math.max(1, Math.floor(rect.width));
+          canvas.height = Math.max(1, Math.floor(rect.height));
+        }
+        const ctx = canvas.getContext('2d');
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+        ctx.lineWidth = 1;
+        for (let i = 1; i < 4; i++) {
+          const y = (h / 4) * i;
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+        }
+
+        if (!state.freqData || !state.audioCtx) {
+          ctx.fillStyle = '#64748b';
+          ctx.font = '12px "Noto Sans KR", sans-serif';
+          ctx.fillText('음향 입력 대기 중 — 타건하거나 시뮬레이션 버튼을 누르세요', 14, h / 2 + 4);
+          return;
+        }
+
+        const binHz = state.audioCtx.sampleRate / state.analyser.fftSize;
+        const maxDisplayHz = 6000;
+        const maxBins = Math.min(state.freqData.length, Math.floor(maxDisplayHz / binHz));
+        const barCount = Math.min(96, maxBins);
+        const step = Math.max(1, Math.floor(maxBins / barCount));
+        const barW = w / barCount;
+
+        for (let i = 0; i < barCount; i++) {
+          const binIdx = i * step;
+          const val = state.freqData[binIdx] / 255;
+          const barH = Math.max(2, val * (h - 14));
+          const hz = binIdx * binHz;
+
+          let isHarmonic = false;
+          if (state.currentFreq > 20) {
+            const ratio = hz / state.currentFreq;
+            const nearest = Math.round(ratio);
+            if (nearest >= 1 && nearest <= 8 && Math.abs(ratio - nearest) < 0.1) {
+              isHarmonic = true;
+            }
+          }
+
+          ctx.fillStyle = isHarmonic
+            ? '#22d3ee'
+            : (state.anomalyScore > 45 && val > 0.18 ? '#f43f5e' : '#475569');
+
+          ctx.fillRect(i * barW + 1, h - barH, Math.max(1.5, barW - 2), barH);
+        }
+      }
+
+      // --- Main Animation Loop ---
+      function renderLoop(timeMs) {
+        const vp = els.viewportContainer;
+        const rect = vp.getBoundingClientRect();
+        const w = Math.max(1, Math.floor(rect.width));
+        const h = Math.max(1, Math.floor(rect.height));
+
+        if (els.simPianoCanvas.width !== w || els.simPianoCanvas.height !== h) {
+          els.simPianoCanvas.width = w;
+          els.simPianoCanvas.height = h;
+          els.arOverlayCanvas.width = w;
+          els.arOverlayCanvas.height = h;
+        }
+
+        if (!state.isFrozen) {
+          analyzeAudio();
+          if (state.mode === 'sim') {
+            drawSimulatedPiano(els.simPianoCanvas.getContext('2d'), w, h);
+          }
+          drawAROverlay(els.arOverlayCanvas.getContext('2d'), w, h, timeMs);
+          drawSpectrum();
+        }
+
+        state.rafId = requestAnimationFrame(renderLoop);
+      }
+
+      // --- ROI Calibration Dragging ---
+      function getPointerNorm(e) {
+        const rect = els.arOverlayCanvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+          x: Math.max(0.02, Math.min(0.98, (clientX - rect.left) / rect.width)),
+          y: Math.max(0.04, Math.min(0.96, (clientY - rect.top) / rect.height))
+        };
+      }
+
+      function onOverlayDown(e) {
+        const pt = getPointerNorm(e);
+        if (state.isCalibrating) {
+          const corners = [
+            { name: 'tl', x: state.roi.x, y: state.roi.y },
+            { name: 'tr', x: state.roi.x + state.roi.w, y: state.roi.y },
+            { name: 'bl', x: state.roi.x, y: state.roi.y + state.roi.h },
+            { name: 'br', x: state.roi.x + state.roi.w, y: state.roi.y + state.roi.h }
+          ];
+          let best = null;
+          let bestDist = 0.08;
+          corners.forEach((c) => {
+            const d = Math.hypot(pt.x - c.x, pt.y - c.y);
+            if (d < bestDist) {
+              bestDist = d;
+              best = c.name;
+            }
+          });
+          state.dragHandle = best;
+          return;
+        }
+
+        for (const m of state.markers) {
+          const mx = state.roi.x + m.xNorm * state.roi.w;
+          const my = state.roi.y + m.yNorm * state.roi.h;
+          if (Math.hypot(pt.x - mx, pt.y - my) < 0.06) {
+            state.highlightedMarkerId = m.id;
+            renderLogList();
+            showToast(`${m.note} (${m.category}) 선택됨`);
+            break;
+          }
+        }
+      }
+
+      function onOverlayMove(e) {
+        if (!state.isCalibrating || !state.dragHandle) return;
+        e.preventDefault();
+        const pt = getPointerNorm(e);
+        const r = state.roi;
+        const minSize = 0.2;
+
+        if (state.dragHandle === 'tl') {
+          const newW = r.x + r.w - pt.x;
+          const newH = r.y + r.h - pt.y;
+          if (newW > minSize) { r.x = pt.x; r.w = newW; }
+          if (newH > minSize) { r.y = pt.y; r.h = newH; }
+        } else if (state.dragHandle === 'tr') {
+          const newW = pt.x - r.x;
+          const newH = r.y + r.h - pt.y;
+          if (newW > minSize) r.w = newW;
+          if (newH > minSize) { r.y = pt.y; r.h = newH; }
+        } else if (state.dragHandle === 'bl') {
+          const newW = r.x + r.w - pt.x;
+          const newH = pt.y - r.y;
+          if (newW > minSize) { r.x = pt.x; r.w = newW; }
+          if (newH > minSize) r.h = newH;
+        } else if (state.dragHandle === 'br') {
+          const newW = pt.x - r.x;
+          const newH = pt.y - r.y;
+          if (newW > minSize) r.w = newW;
+          if (newH > minSize) r.h = newH;
+        }
+      }
+
+      function onOverlayUp() {
+        state.dragHandle = null;
+      }
+
+      // --- Event Bindings ---
+      els.btnModeSim.addEventListener('click', () => {
+        state.mode = 'sim';
+        stopLiveDevices();
+        els.simPianoCanvas.classList.remove('hidden');
+        els.simControlsPanel.classList.remove('hidden');
+        els.btnStartLive.classList.add('hidden');
+        els.btnModeSim.className = 'px-2.5 py-1.5 text-xs font-medium rounded-md transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30';
+        els.btnModeLive.className = 'px-2.5 py-1.5 text-xs font-medium rounded-md transition text-slate-400 hover:text-slate-200 border border-transparent';
+        els.statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+        els.statusText.textContent = '시뮬레이션 대기 중';
+      });
+
+      els.btnModeLive.addEventListener('click', () => {
+        state.mode = 'live';
+        els.simPianoCanvas.classList.add('hidden');
+        els.simControlsPanel.classList.add('hidden');
+        els.btnStartLive.classList.remove('hidden');
+        els.btnModeLive.className = 'px-2.5 py-1.5 text-xs font-medium rounded-md transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30';
+        els.btnModeSim.className = 'px-2.5 py-1.5 text-xs font-medium rounded-md transition text-slate-400 hover:text-slate-200 border border-transparent';
+        els.statusDot.className = 'w-2 h-2 rounded-full bg-amber-400';
+        els.statusText.textContent = '카메라 · 마이크 시작을 누르세요';
+      });
+
+      els.btnStartLive.addEventListener('click', startLiveDevices);
+
+      els.selectPianoType.addEventListener('change', (e) => {
+        state.pianoType = e.target.value;
+      });
+
+      els.selectScanLayer.addEventListener('change', (e) => {
+        state.scanLayer = e.target.value;
+        state.simLastLayer = null;
+        const labels = { full: '전체 (외형↔내부)', exterior: '외형 (패널/보면대/페달)', interior: '내부 (현/핀/액션)' };
+        showToast(`스캔 범위가 '${labels[state.scanLayer]}'(으)로 전환되었습니다.`);
+      });
+
+      els.btnToggleCalibrate.addEventListener('click', () => {
+        state.isCalibrating = !state.isCalibrating;
+        els.calibrateStatusText.textContent = state.isCalibrating ? '켜짐' : '끄기';
+        els.calibrateBanner.classList.toggle('hidden', !state.isCalibrating);
+        els.btnToggleCalibrate.classList.toggle('border-cyan-500', state.isCalibrating);
+        els.btnToggleCalibrate.classList.toggle('text-cyan-300', state.isCalibrating);
+      });
+
+      els.btnFreeze.addEventListener('click', () => {
+        state.isFrozen = !state.isFrozen;
+        els.btnFreeze.textContent = state.isFrozen ? '화면 재개' : '화면 일시정지';
+        els.btnFreeze.classList.toggle('text-amber-300', state.isFrozen);
+      });
+
+      els.btnClearMarkers.addEventListener('click', () => {
+        state.markers = [];
+        state.highlightedMarkerId = null;
+        renderLogList();
+        showToast('화면의 탐지 마커를 초기화했습니다.');
+      });
+
+      els.sliderSensitivity.addEventListener('input', (e) => {
+        state.sensitivity = Number(e.target.value);
+        els.sensitivityVal.textContent = state.sensitivity + '%';
+      });
+
+      els.chkSimAudio.addEventListener('change', (e) => {
+        state.simAudioEnabled = e.target.checked;
+      });
+
+      document.querySelectorAll('.sim-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          triggerSimSound(btn.getAttribute('data-sim'));
+        });
+      });
+
+      els.noiseLogList.addEventListener('click', (e) => {
+        const item = e.target.closest('.log-item');
+        if (!item) return;
+        const id = item.getAttribute('data-log-id');
+        state.highlightedMarkerId = id;
+        const found = state.logs.find((l) => l.id === id);
+        if (found) {
+          if (!state.markers.some((m) => m.id === id)) {
+            state.markers.unshift(found);
+          }
+          els.diagRecommendation.textContent = found.recommendation;
+        }
+        renderLogList();
+      });
+
+      els.btnClearLog.addEventListener('click', () => {
+        state.logs = [];
+        state.markers = [];
+        state.highlightedMarkerId = null;
+        renderLogList();
+      });
+
+      els.btnExportLog.addEventListener('click', () => {
+        if (state.logs.length === 0) {
+          showToast('복사할 잡음 기록이 없습니다.');
+          return;
+        }
+        const text = state.logs.map((l) => {
+          const t = new Date(l.createdAt).toLocaleTimeString('ko-KR', { hour12: false });
+          return `[${t}] ${l.note} (${l.freq.toFixed(1)}Hz) - ${l.category} (이상도 ${l.score}%): ${l.recommendation}`;
+        }).join('\n');
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            showToast('잡음 위치 리포트를 클립보드에 복사했습니다.');
+          }).catch(() => fallbackCopy(text));
+        } else {
+          fallbackCopy(text);
+        }
+      });
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          showToast('잡음 위치 리포트를 클립보드에 복사했습니다.');
+        } catch (err) {
+          showToast('클립보드 복사에 실패했습니다.');
+        }
+        document.body.removeChild(ta);
+      }
+
+      els.arOverlayCanvas.addEventListener('mousedown', onOverlayDown);
+      window.addEventListener('mousemove', onOverlayMove);
+      window.addEventListener('mouseup', onOverlayUp);
+      els.arOverlayCanvas.addEventListener('touchstart', onOverlayDown, { passive: false });
+      window.addEventListener('touchmove', onOverlayMove, { passive: false });
+      window.addEventListener('touchend', onOverlayUp);
+
+      // --- Start ---
+      window.addEventListener('load', () => {
+        if (state.rafId) cancelAnimationFrame(state.rafId);
+        state.rafId = requestAnimationFrame(renderLoop);
+      });
+    })();
+  </script>
+</body>
+</html>
